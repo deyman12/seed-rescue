@@ -8,14 +8,13 @@ import getpass
 import sys
 
 from seed_rescue import __version__
-from seed_rescue.bip import mnemonic_valid, seed_from_mnemonic
+from seed_rescue.bip import mnemonic_valid_any, seed_from_mnemonic
 from seed_rescue.formats import first_addresses_from_seed
 from seed_rescue.estimator import estimate
 from seed_rescue.passphrase import recover_passphrase
 from seed_rescue.recover import (parse_phrase, recover,
                                   recover_word_and_passphrase)
 from seed_rescue.unknown_position import recover_unknown_position
-from seed_rescue.words24 import mnemonic_valid_24
 
 NOTICE = ("Seed Rescue works offline on your own wallet only. "
           "Never type a seed phrase into a website or share it.")
@@ -31,8 +30,7 @@ def cmd_check(args):
     if blanks:
         print("check expects a complete phrase (no blanks).")
         return 1
-    valid = mnemonic_valid_24(words) if len(words) == 24 \
-        else mnemonic_valid(words)
+    valid = mnemonic_valid_any(words)
     print(f"words: {len(words)}")
     print(f"checksum valid: {valid}")
     if not valid:
@@ -134,7 +132,7 @@ def cmd_typo(args):
 
 
 def cmd_estimate(args):
-    est = estimate(args.missing)
+    est = estimate(args.missing, words=args.words)
     for k, v in est.items():
         print(f"{k}: {v}")
     return 0
@@ -193,6 +191,9 @@ def main(argv=None):
     e = sub.add_parser("estimate", help="how feasible is a search "
                                         "with N missing words?")
     e.add_argument("--missing", type=int, required=True)
+    e.add_argument("--words", type=int, default=12,
+                   choices=(12, 18, 24),
+                   help="phrase length (default 12)")
     e.set_defaults(fn=cmd_estimate)
 
     args = p.parse_args(argv)

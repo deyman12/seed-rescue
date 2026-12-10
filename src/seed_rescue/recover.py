@@ -10,12 +10,13 @@ import multiprocessing as mp
 import os
 import time
 
-from seed_rescue.bip import WORDS, mnemonic_valid, seed_from_mnemonic
+from seed_rescue.bip import (WORDS, checksum_bits,
+                            mnemonic_valid_any,
+                            seed_from_mnemonic)
 from seed_rescue.formats import first_addresses_from_seed
 from seed_rescue.fastsegwit import derive_all_leaves_batched
 from seed_rescue.multipath2 import SEARCH_ORDER, _describe, recover_multiformat
 from seed_rescue.stagea import stage_a_fast
-from seed_rescue.words24 import mnemonic_valid_24
 
 BLANKS = {"_", "?", "*"}
 
@@ -39,8 +40,9 @@ def _check_words(words, blanks):
     bad = [w for w in known if w not in WORDS]
     if bad:
         raise ValueError(f"words not in the BIP39 English list: {bad}")
-    if len(words) not in (12, 24):
-        raise ValueError(f"expected 12 or 24 words, got {len(words)}")
+    if len(words) not in (12, 18, 24):
+        raise ValueError(
+            f"expected 12, 18 or 24 words, got {len(words)}")
 
 
 def _derive_chunk(args):
@@ -57,9 +59,55 @@ def _derive_chunk(args):
     return hits
 
 
+def survivor_pairs_any(words, pos_a, pos_b):
+    """All checksum-survivor word pairs at two blank
+    positions of an 18- or 24-word phrase, enumerated in
+    entropy space. When neither blank is the last word the
+    checksum bits are known, so each pair costs one
+    SHA-256 of the entropy; when a blank is the last word
+    the checksum is partly unknown and pairs are checked
+    in combined-bit space instead."""
+    n = len(words)
+    cs_bits = checksum_bits(n)
+    entropy_bits = n * 11 - cs_bits
+    sha256 = hashlib.sha256
+    if pos_b < n - 1:
+        bits = 0
+        for w in words:
+            bits = bits << 11 | WORDS.index(w)
+        cs_target = bits & ((1 << cs_bits) - 1)
+        entropy = bits >> cs_bits
+        shift_a = 11 * (n - 1 - pos_a) - cs_bits
+        shift_b = 11 * (n - 1 - pos_b) - cs_bits
+        mask = (0x7FF << shift_a) | (0x7FF << shift_b)
+        base = entropy & ~mask
+        nbytes = entropy_bits // 8
+        shift_cs = 8 - cs_bits
+        pairs = []
+        for a in range(2048):
+            ea = base | (a << shift_a)
+            wa = WORDS[a]
+            for b in range(2048):
+                e = ea | (b << shift_b)
+                if sha256(e.to_bytes(nbytes, "big")).digest()[0] \
+                        >> shift_cs == cs_target:
+                    pairs.append((wa, WORDS[b]))
+        return pairs
+    pairs = []
+    trial = list(words)
+    for wa in WORDS:
+        trial[pos_a] = wa
+        for wb in WORDS:
+            trial[pos_b] = wb
+            if mnemonic_valid_any(trial):
+                pairs.append((wa, wb))
+    return pairs
+
+
 def recover_two_words(words, blanks, target, jobs=2, log=print,
                       state_path=None):
-    """Two missing words, 12-word phrase, all formats/paths.
+    """Two missing words, 12- or 18-word phrase, all
+    formats/paths.
     Stage A filters by checksum; stage B derives survivors
     in sequential chunks. With state_path, progress is
     checkpointed to a JSON file after every chunk, so an
@@ -73,7 +121,10 @@ def recover_two_words(words, blanks, target, jobs=2, log=print,
     # known words (v1.0.0 passed the filtered list and
     # produced a wrong survivor set for most blank
     # positions; found by the v1.1 resume test)
-    survivors = stage_a_fast(damaged, pos_a, pos_b, damaged)
+    if len(words) == 12:
+        survivors = stage_a_fast(damaged, pos_a, pos_b, damaged)
+    else:
+        survivors = survivor_pairs_any(damaged, pos_a, pos_b)
     log(f"stage A: {len(survivors):,} checksum survivors "
         f"in {time.time() - t0:.1f} s")
     fingerprint = hashlib.sha256(
@@ -140,7 +191,7 @@ def recover_word_and_passphrase(words, blanks, target,
             "2 missing words plus a passphrase is beyond a "
             "feasible product search")
     pos = blanks[0]
-    valid = mnemonic_valid_24 if len(words) == 24 else mnemonic_valid
+    valid = mnemonic_valid_any
     survivors = []
     for word in WORDS:
         trial = list(words)
@@ -169,13 +220,14 @@ def recover_word_and_passphrase(words, blanks, target,
                         "seconds": round(time.time() - t0, 1)}
 
 
-def _recover_one_word_24(damaged, pos, target):
-    """One missing word in a 24-word phrase, all formats."""
+def _recover_one_word_any(damaged, pos, target):
+    """One missing word in an 18- or 24-word phrase, all
+    formats."""
     derivations = 0
     for word in WORDS:
         trial = list(damaged)
         trial[pos] = word
-        if not mnemonic_valid_24(trial):
+        if not mnemonic_valid_any(trial):
             continue
         leaves = derive_all_leaves_batched(trial)
         for key in SEARCH_ORDER:
@@ -193,8 +245,8 @@ def recover(words, blanks, target, jobs=2, log=print,
     if len(blanks) == 1:
         pos = blanks[0]
         damaged = [w if w is not None else WORDS[0] for w in words]
-        if len(words) == 24:
-            word, desc, n = _recover_one_word_24(damaged, pos, target)
+        if len(words) != 12:
+            word, desc, n = _recover_one_word_any(damaged, pos, target)
             stats = {"derivations": n}
         else:
             word, desc, n = recover_multiformat(damaged, pos, target)

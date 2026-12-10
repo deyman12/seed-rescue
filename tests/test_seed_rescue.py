@@ -188,6 +188,86 @@ def test_v11_resumable_state():
         assert stats["survivor_index"] == idx
         assert not os.path.exists(state)  # cleaned on success
 
+
+def _phrase18():
+    entropy = hashlib.sha256(
+        b"seed rescue 18 word demo").digest()[:24]
+    from seed_rescue.bip import mnemonic_from_entropy_any
+    return mnemonic_from_entropy_any(entropy)
+
+
+def test_18_word_vector():
+    from seed_rescue.bip import (mnemonic_from_entropy_any,
+                                 mnemonic_valid_any)
+    words = mnemonic_from_entropy_any(bytes(24))
+    # published BIP39 vector: zero 192-bit entropy
+    assert words == ["abandon"] * 17 + ["agent"]
+    assert mnemonic_valid_any(words)
+    assert not mnemonic_valid_any(words[:-1] + ["zoo"])
+
+
+def test_18_word_one_missing():
+    from seed_rescue.bip import seed_from_mnemonic
+    from seed_rescue.formats import first_addresses_from_seed
+    words = _phrase18()
+    target = first_addresses_from_seed(
+        seed_from_mnemonic(words))["BIP84"]
+    damaged = list(words)
+    damaged[5] = None
+    found, desc, stats = recover(damaged, [5], target,
+                                 log=lambda *a: None)
+    assert found == (words[5],), found
+
+
+def test_18_word_two_missing_early_pair():
+    # canonical 18-word phrase: (abandon, abandon) is the
+    # first checksum survivor, so stage A + stage B run
+    # end to end quickly; stage A leaves ~65,536 survivors
+    # (6-bit checksum) against ~262,144 at 12 words
+    from seed_rescue.bip import mnemonic_from_entropy_any
+    from seed_rescue.recover import survivor_pairs_any
+    words = mnemonic_from_entropy_any(bytes(24))
+    pairs = survivor_pairs_any(words, 0, 1)
+    assert 60_000 < len(pairs) < 72_000, len(pairs)
+    assert pairs[0] == ("abandon", "abandon")
+    target = first_bip44_address(words)
+    damaged = list(words)
+    damaged[0] = damaged[1] = None
+    found, desc, stats = recover(damaged, [0, 1], target,
+                                 jobs=2, log=lambda *a: None)
+    assert found == ("abandon", "abandon"), found
+    assert stats["survivors"] == len(pairs)
+
+
+def test_18_word_typo_and_combined_passphrase():
+    from seed_rescue.bip import seed_from_mnemonic
+    from seed_rescue.formats import first_addresses_from_seed
+    from seed_rescue.recover import recover_word_and_passphrase
+    words = _phrase18()
+    target = first_addresses_from_seed(
+        seed_from_mnemonic(words))["BIP44"]
+    damaged = list(words)
+    damaged[2] = "zoo"
+    word, pos, n = recover_unknown_position(damaged, target)
+    assert word == words[2] and pos == 2
+    target_pw = first_addresses_from_seed(
+        seed_from_mnemonic(words, "hunter2"))["BIP86"]
+    damaged = list(words)
+    damaged[5] = None
+    found, fmt, stats = recover_word_and_passphrase(
+        damaged, [5], target_pw, ["nope", "hunter2"],
+        log=lambda *a: None)
+    assert found == (words[5], "hunter2") and fmt == "BIP86"
+
+
+def test_estimate_18_words():
+    from seed_rescue.estimator import estimate
+    est = estimate(2, words=18)
+    assert est["checksum_survivors"] == 65_536
+    assert estimate(2, words=24)["checksum_survivors"] == 16_384
+    assert estimate(2)["checksum_survivors"] == 262_144
+
+
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):
         if name.startswith("test_"):

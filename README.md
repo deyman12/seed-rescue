@@ -14,11 +14,11 @@ Offline · Standard library only · No network, no telemetry, nothing leaves you
 
 Seed Rescue handles the recovery situations a wallet owner actually faces:
 
-- **One missing word** — 12- or 24-word phrase, searched across BIP44 (legacy), BIP84 (SegWit) and BIP86 (Taproot) paths.
-- **Two missing words** — checksum filtering reduces 4,194,304 pairs to ~262,144 candidates (12-word) or ~16,232 (24-word), then a parallel derivation search finds the pair that owns your address.
+- **One missing word** — 12-, 18- or 24-word phrase, searched across BIP44 (legacy), BIP84 (SegWit) and BIP86 (Taproot) paths.
+- **Two missing words** — checksum filtering reduces 4,194,304 pairs to ~262,144 candidates (12-word), ~65,536 (18-word) or ~16,232 (24-word), then a parallel derivation search finds the pair that owns your address.
 - **Forgotten BIP39 passphrase** — tries your candidate list against your address, in all three formats (BIP44/84/86).
 - **One missing word *and* a forgotten passphrase** — checksum survivors crossed with your passphrase candidates (`recover --passphrase-candidates`).
-- **One mistyped word, position unknown** — 12- or 24-word phrase; every position and every wordlist word is tried; checksum plus your address decide.
+- **One mistyped word, position unknown** — 12-, 18- or 24-word phrase; every position and every wordlist word is tried; checksum plus your address decide.
 - **Resumable two-word search** — `--state state.json` checkpoints progress; rerunning resumes instead of starting over.
 - **Feasibility estimate** — how long a search with N missing words realistically takes, before you start it.
 
@@ -106,7 +106,7 @@ seed-rescue typo "your twelve words with one wrong word" --address 1YourAddress.
 Estimate before you search:
 
 ```bash
-seed-rescue estimate --missing 2
+seed-rescue estimate --missing 2 --words 18   # --words: 12, 18 or 24
 ```
 
 ## How long does it take?
@@ -115,12 +115,13 @@ Measured on ordinary hardware, all formats and paths checked:
 
 - One missing word: seconds to about a minute.
 - Two missing words, 12-word phrase: the pair's position in the candidate order decides — minutes to roughly half an hour on multiple cores.
+- Two missing words, 18-word phrase: about 65 thousand candidates (6-bit checksum), between the two.
 - Two missing words, 24-word phrase: about 16 thousand candidates, typically faster than the 12-word case.
 - Three or more missing words: the candidate count grows by 2048 per word and quickly leaves the practical range; `estimate` shows the arithmetic honestly instead of promising miracles.
 
 ## How it works
 
-- BIP39 checksum filtering discards ~15 of every 16 wrong candidates before any expensive key derivation happens.
+- BIP39 checksum filtering discards most wrong candidates before any expensive key derivation happens: ~15 of 16 at 12 words, ~63 of 64 at 18, ~255 of 256 at 24.
 - Derivation uses Jacobian-coordinate elliptic-curve arithmetic and batched leaf derivation across 24 address paths (accounts 0/1, change 0/1, indices 0–2, three formats).
 - Two-word searches derive survivors in sequential chunks across worker processes, checkpointing after each chunk when `--state` is given.
 - Address derivation is verified byte-exact against the published BIP44, BIP84 and BIP86 test vectors, and the recovery engines are covered by tests with known answers.
@@ -137,6 +138,13 @@ python tests/test_seed_rescue.py     # or: python -m pytest tests/
 MIT. The BIP39 English wordlist is included under `src/seed_rescue/data/` for offline use.
 
 ## Changelog
+
+- **v1.2.0** — 18-word phrases everywhere: `check`, one- and
+  two-missing-word recovery (including resumable `--state`),
+  combined word + passphrase, typo search, and
+  `estimate --words`. The 18-word checksum is 6 bits, so a
+  two-word search filters 4,194,304 pairs to ~65,536
+  candidates.
 
 - **v1.1.0** — passphrase search across BIP44/84/86; combined
   one-missing-word + passphrase search; 24-word typo search;

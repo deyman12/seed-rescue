@@ -57,6 +57,46 @@ def mnemonic_valid(words):
     return (combined & 0xF) == cs_expected
 
 
+SUPPORTED_WORD_COUNTS = (12, 18, 24)
+
+
+def checksum_bits(word_count):
+    """BIP39 checksum length: entropy_bits / 32, where the
+    total is word_count * 11 bits split 32:1."""
+    return word_count * 11 // 33
+
+
+def mnemonic_from_entropy_any(entropy):
+    """BIP39 phrase for 16/24/32-byte entropy (12/18/24
+    words)."""
+    if len(entropy) not in (16, 24, 32):
+        raise ValueError("entropy must be 16, 24 or 32 bytes")
+    cs_bits = len(entropy) * 8 // 32
+    cs = hashlib.sha256(entropy).digest()[0] >> (8 - cs_bits)
+    combined = (int.from_bytes(entropy, "big") << cs_bits) | cs
+    count = (len(entropy) * 8 + cs_bits) // 11
+    return [WORDS[(combined >> (11 * (count - 1 - i))) & 0x7FF]
+            for i in range(count)]
+
+
+def mnemonic_valid_any(words):
+    """Checksum check for any supported length (12/18/24)."""
+    if len(words) not in SUPPORTED_WORD_COUNTS:
+        return False
+    try:
+        combined = 0
+        for w in words:
+            combined = (combined << 11) | WORD_INDEX[w]
+    except KeyError:
+        return False
+    cs_bits = checksum_bits(len(words))
+    entropy_bits = len(words) * 11 - cs_bits
+    entropy = (combined >> cs_bits).to_bytes(
+        entropy_bits // 8, "big")
+    cs_expected = hashlib.sha256(entropy).digest()[0] >> (8 - cs_bits)
+    return (combined & ((1 << cs_bits) - 1)) == cs_expected
+
+
 def seed_from_mnemonic(words, passphrase=""):
     return hashlib.pbkdf2_hmac(
         "sha512", " ".join(words).encode(),
