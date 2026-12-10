@@ -5,4 +5,4 @@ wallet owner actually faces: one or two missing words, a forgotten
 BIP39 passphrase, or one mis-transcribed word at an unknown
 position, across BIP44, BIP84 (SegWit) and BIP86 (Taproot).
 """
-__version__ = "1.0.0"
+__version__ = "1.1.0"

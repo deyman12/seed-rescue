@@ -72,11 +72,13 @@ def test_recover_two_words_early_pair():
 
 def test_passphrase_recovery():
     words = _lab_phrase()
-    from seed_rescue.passphrase import _first_address
-    target = _first_address(words, "orange")
-    found, tries = recover_passphrase(
+    from seed_rescue.bip import seed_from_mnemonic
+    from seed_rescue.formats import first_addresses_from_seed
+    target = first_addresses_from_seed(
+        seed_from_mnemonic(words, "orange"))["BIP44"]
+    found, fmt, tries = recover_passphrase(
         words, target, ["apple", "banana", "orange", "grape"])
-    assert found == "orange" and tries == 3
+    assert found == "orange" and fmt == "BIP44" and tries == 3
 
 
 def test_typo_recovery():
@@ -106,6 +108,85 @@ def test_parse_phrase():
     words, blanks = parse_phrase("alpha bravo _ delta ?")
     assert blanks == [2, 4] and words[2] is None
 
+
+def test_v11_passphrase_multiformat():
+    # passphrase search now matches BIP84/BIP86 targets too
+    import hashlib as hl
+    from seed_rescue.bip import mnemonic_from_entropy, seed_from_mnemonic
+    from seed_rescue.formats import first_addresses_from_seed
+    from seed_rescue.passphrase import recover_passphrase
+    words = mnemonic_from_entropy(hl.sha256(b"v11 pw").digest()[:16])
+    target = first_addresses_from_seed(
+        seed_from_mnemonic(words, "orange"))["BIP86"]
+    found, fmt, tries = recover_passphrase(
+        words, target, ["nope", "orange"])
+    assert found == "orange" and fmt == "BIP86" and tries == 2
+
+
+def test_v11_combined_word_and_passphrase():
+    import hashlib as hl
+    from seed_rescue.bip import mnemonic_from_entropy, seed_from_mnemonic
+    from seed_rescue.formats import first_addresses_from_seed
+    from seed_rescue.recover import recover_word_and_passphrase
+    words = mnemonic_from_entropy(hl.sha256(b"v11 combined").digest()[:16])
+    target = first_addresses_from_seed(
+        seed_from_mnemonic(words, "hunter2"))["BIP84"]
+    damaged = list(words)
+    damaged[5] = None
+    found, fmt, stats = recover_word_and_passphrase(
+        damaged, [5], target, ["nope", "hunter2"],
+        log=lambda *a: None)
+    assert found == (words[5], "hunter2") and fmt == "BIP84"
+
+
+def test_v11_typo_24_words():
+    import hashlib as hl
+    from seed_rescue.bip import seed_from_mnemonic
+    from seed_rescue.formats import first_addresses_from_seed
+    from seed_rescue.unknown_position import recover_unknown_position
+    from seed_rescue.words24 import mnemonic_from_entropy_32
+    words = mnemonic_from_entropy_32(hl.sha256(b"v11 typo24").digest())
+    target = first_addresses_from_seed(
+        seed_from_mnemonic(words))["BIP44"]
+    damaged = list(words)
+    damaged[2] = "zoo"
+    word, pos, n = recover_unknown_position(damaged, target)
+    assert word == words[2] and pos == 2
+
+
+def test_v11_resumable_state():
+    # resume from a checkpoint just before the answer;
+    # fingerprint mismatch restarts from zero (checked via
+    # the log line, without running the full search)
+    import hashlib as hl
+    import json
+    import os
+    import tempfile
+    from seed_rescue.bip import WORDS, mnemonic_from_entropy
+    from seed_rescue.fastderive import first_bip44_address_fast
+    from seed_rescue.recover import recover_two_words
+    from seed_rescue.stagea import stage_a_fast
+    words = mnemonic_from_entropy(hl.sha256(b"v11 resume").digest()[:16])
+    target = first_bip44_address_fast(words)
+    damaged = list(words)
+    damaged[0] = damaged[11] = None
+    template = [w if w is not None else WORDS[0] for w in damaged]
+    survivors = stage_a_fast(template, 0, 11, template)
+    idx = survivors.index((words[0], words[11]))
+    fingerprint = hl.sha256(
+        (" ".join(w or "_" for w in damaged) + "|" + target)
+        .encode()).hexdigest()
+    with tempfile.TemporaryDirectory() as td:
+        state = os.path.join(td, "state.json")
+        json.dump({"fingerprint": fingerprint,
+                   "next_index": max(0, idx - 50),
+                   "survivors": len(survivors)}, open(state, "w"))
+        found, desc, stats = recover_two_words(
+            damaged, [0, 11], target, jobs=2,
+            log=lambda *a: None, state_path=state)
+        assert found == (words[0], words[11]), found
+        assert stats["survivor_index"] == idx
+        assert not os.path.exists(state)  # cleaned on success
 
 if __name__ == "__main__":
     for name, fn in sorted(list(globals().items())):

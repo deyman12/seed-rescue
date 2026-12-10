@@ -12,13 +12,14 @@ minus the positions the checksum kills early.
 import hashlib
 
 from seed_rescue.bip import WORDS, mnemonic_from_entropy, mnemonic_valid
-from seed_rescue.fastpub import address_of_fast
-
-from .fastderive import first_bip44_address_fast as _address_fast_words
+from seed_rescue.words24 import mnemonic_valid_24
+from seed_rescue.bip import seed_from_mnemonic
+from seed_rescue.fastderive import first_bip44_address_fast as _address_fast_words
+from seed_rescue.formats import first_addresses_from_seed
 
 
 def recover_unknown_position(damaged_template, target_address):
-    """damaged_template: 12 readable words, exactly one of
+    """damaged_template: 12 or 24 readable words, exactly one of
     which is wrong (mis-transcribed) at an unknown position.
     The search ignores any guess: it tries every position as
     the suspect slot, replacing it with every wordlist word
@@ -26,14 +27,17 @@ def recover_unknown_position(damaged_template, target_address):
     Returns (word, position, derivations)."""
     derivations = 0
     base = list(damaged_template)
-    for pos in range(12):
+    valid = mnemonic_valid_24 if len(base) == 24 else mnemonic_valid
+    for pos in range(len(base)):
         others = [w for i, w in enumerate(base) if i != pos]
         for word in WORDS:
             trial = others[:pos] + [word] + others[pos:]
-            if not mnemonic_valid(trial):
+            if not valid(trial):
                 continue
             derivations += 1
-            if _address_fast_words(trial) == target_address:
+            addrs = first_addresses_from_seed(
+                seed_from_mnemonic(trial))
+            if target_address in addrs.values():
                 return word, pos, derivations
     return None, None, derivations
 

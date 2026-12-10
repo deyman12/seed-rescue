@@ -4,10 +4,14 @@ Every search is a match against an address the owner already
 knows (typically the wallet's first receiving address). All
 work is local and offline; nothing here transmits anything.
 """
+import hashlib
+import json
 import multiprocessing as mp
+import os
 import time
 
-from seed_rescue.bip import WORDS, mnemonic_valid
+from seed_rescue.bip import WORDS, mnemonic_valid, seed_from_mnemonic
+from seed_rescue.formats import first_addresses_from_seed
 from seed_rescue.fastsegwit import derive_all_leaves_batched
 from seed_rescue.multipath2 import SEARCH_ORDER, _describe, recover_multiformat
 from seed_rescue.stagea import stage_a_fast
@@ -53,36 +57,116 @@ def _derive_chunk(args):
     return hits
 
 
-def recover_two_words(words, blanks, target, jobs=2, log=print):
+def recover_two_words(words, blanks, target, jobs=2, log=print,
+                      state_path=None):
     """Two missing words, 12-word phrase, all formats/paths.
-    Stage A filters by checksum; stage B derives in parallel
-    with progress. Returns (pair, path_description, stats)."""
+    Stage A filters by checksum; stage B derives survivors
+    in sequential chunks. With state_path, progress is
+    checkpointed to a JSON file after every chunk, so an
+    interrupted search resumes where it stopped instead of
+    starting over. Returns (pair, path_description, stats)."""
     pos_a, pos_b = blanks
     damaged = [w if w is not None else WORDS[0] for w in words]
-    known = [w for w in words if w is not None]
     t0 = time.time()
-    survivors = stage_a_fast(damaged, pos_a, pos_b, known)
+    # stage_a_fast reads fixed slots by position, so it
+    # needs the full-length template, not the filtered
+    # known words (v1.0.0 passed the filtered list and
+    # produced a wrong survivor set for most blank
+    # positions; found by the v1.1 resume test)
+    survivors = stage_a_fast(damaged, pos_a, pos_b, damaged)
     log(f"stage A: {len(survivors):,} checksum survivors "
         f"in {time.time() - t0:.1f} s")
-    indexed = list(enumerate(survivors))
-    chunks = [indexed[i::jobs] for i in range(jobs)]
-    jobs_args = [(c, damaged, pos_a, pos_b, target) for c in chunks]
-    done = 0
+    fingerprint = hashlib.sha256(
+        (" ".join(w or "_" for w in words) + "|" + target)
+        .encode()).hexdigest()
+    start = 0
+    if state_path and os.path.exists(state_path):
+        try:
+            state = json.load(open(state_path, encoding="utf-8"))
+            if state.get("fingerprint") == fingerprint:
+                start = int(state.get("next_index", 0))
+                log(f"resuming from survivor {start:,} "
+                    f"of {len(survivors):,}")
+        except (ValueError, OSError):
+            log("state file unreadable; starting from zero")
+    indexed = list(enumerate(survivors))[start:]
+    chunk_size = 2000
+    chunks = [indexed[i:i + chunk_size]
+              for i in range(0, len(indexed), chunk_size)]
     t1 = time.time()
+    checked = start
     with mp.Pool(jobs) as pool:
-        for hits in pool.imap_unordered(_derive_chunk, jobs_args):
-            done += 1
+        for chunk, hits in zip(
+                chunks,
+                pool.imap(_derive_chunk,
+                          [(c, damaged, pos_a, pos_b, target)
+                           for c in chunks])):
+            checked = chunk[-1][0] + 1
             if hits:
                 idx, wa, wb, desc = hits[0]
+                if state_path and os.path.exists(state_path):
+                    os.remove(state_path)
                 return (wa, wb), desc, {
                     "survivors": len(survivors),
                     "survivor_index": idx,
                     "seconds": round(time.time() - t1, 1)}
-            if done % 1 == 0:
-                log(f"stage B: worker {done}/{jobs} finished a slice; "
-                    f"{time.time() - t1:.0f} s elapsed")
+            if state_path:
+                with open(state_path, "w", encoding="utf-8") as fh:
+                    json.dump({"fingerprint": fingerprint,
+                               "next_index": checked,
+                               "survivors": len(survivors)}, fh)
+            log(f"stage B: {checked:,}/{len(survivors):,} "
+                f"survivors checked; "
+                f"{time.time() - t1:.0f} s elapsed")
+    if state_path and os.path.exists(state_path):
+        os.remove(state_path)
     return None, None, {"survivors": len(survivors),
                         "seconds": round(time.time() - t1, 1)}
+
+
+def recover_word_and_passphrase(words, blanks, target,
+                                candidates, log=print):
+    """One missing word AND a forgotten passphrase: every
+    checksum survivor crossed with every passphrase
+    candidate, checked in all three formats. Cost is
+    survivors x candidates derivations - the estimate is
+    printed before the search starts. Two missing words
+    plus a passphrase is not offered: the product is too
+    large to be honest about. Returns
+    ((word, passphrase), format, stats)."""
+    if len(blanks) != 1:
+        raise ValueError(
+            "combined search supports exactly 1 missing word; "
+            "2 missing words plus a passphrase is beyond a "
+            "feasible product search")
+    pos = blanks[0]
+    valid = mnemonic_valid_24 if len(words) == 24 else mnemonic_valid
+    survivors = []
+    for word in WORDS:
+        trial = list(words)
+        trial[pos] = word
+        if valid(trial):
+            survivors.append(word)
+    total = len(survivors) * len(candidates)
+    log(f"combined search: {len(survivors)} checksum survivors "
+        f"x {len(candidates)} passphrase candidates = "
+        f"{total:,} derivations")
+    t0 = time.time()
+    tried = 0
+    for word in survivors:
+        trial = list(words)
+        trial[pos] = word
+        for cand in candidates:
+            tried += 1
+            addrs = first_addresses_from_seed(
+                seed_from_mnemonic(trial, cand))
+            for fmt, addr in addrs.items():
+                if addr == target:
+                    return (word, cand), fmt, {
+                        "derivations": tried,
+                        "seconds": round(time.time() - t0, 1)}
+    return None, None, {"derivations": tried,
+                        "seconds": round(time.time() - t0, 1)}
 
 
 def _recover_one_word_24(damaged, pos, target):
@@ -101,7 +185,8 @@ def _recover_one_word_24(damaged, pos, target):
     return None, None, derivations
 
 
-def recover(words, blanks, target, jobs=2, log=print):
+def recover(words, blanks, target, jobs=2, log=print,
+            state_path=None):
     """Dispatches on phrase length and blank count.
     Returns (found_words_tuple, path_description, stats)."""
     _check_words(words, blanks)
@@ -127,6 +212,7 @@ def recover(words, blanks, target, jobs=2, log=print):
                     "survivors_checked": checked, "seconds": secs}
             return None, None, {"survivors_checked": checked,
                                 "seconds": secs}
-        return recover_two_words(words, blanks, target, jobs=jobs, log=log)
+        return recover_two_words(words, blanks, target, jobs=jobs,
+                                 log=log, state_path=state_path)
     raise ValueError("recover supports exactly 1 or 2 blank words; "
                      "see `seed-rescue estimate` for why more is not offered")

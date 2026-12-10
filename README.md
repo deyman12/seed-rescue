@@ -16,8 +16,10 @@ Seed Rescue handles the recovery situations a wallet owner actually faces:
 
 - **One missing word** — 12- or 24-word phrase, searched across BIP44 (legacy), BIP84 (SegWit) and BIP86 (Taproot) paths.
 - **Two missing words** — checksum filtering reduces 4,194,304 pairs to ~262,144 candidates (12-word) or ~16,232 (24-word), then a parallel derivation search finds the pair that owns your address.
-- **Forgotten BIP39 passphrase** — tries your candidate list against your address.
-- **One mistyped word, position unknown** — every position and every wordlist word is tried; checksum plus your address decide.
+- **Forgotten BIP39 passphrase** — tries your candidate list against your address, in all three formats (BIP44/84/86).
+- **One missing word *and* a forgotten passphrase** — checksum survivors crossed with your passphrase candidates (`recover --passphrase-candidates`).
+- **One mistyped word, position unknown** — 12- or 24-word phrase; every position and every wordlist word is tried; checksum plus your address decide.
+- **Resumable two-word search** — `--state state.json` checkpoints progress; rerunning resumes instead of starting over.
 - **Feasibility estimate** — how long a search with N missing words realistically takes, before you start it.
 
 Every search is a match against an address you already know (typically your wallet's first receiving address). Without that address there is nothing to match against, and Seed Rescue will tell you so.
@@ -68,10 +70,31 @@ seed-rescue recover "suit disorder _ quote ride salad solar _ embrace curve scri
   --address 1KeGopGcwDSbafsxbKduhBmJUtn7uC2e7b --jobs 4
 ```
 
+Check a phrase *with* its passphrase (prompted, not echoed):
+
+```bash
+seed-rescue check "your twelve words ..." --passphrase
+```
+
 Try passphrase candidates (one per line in a text file):
 
 ```bash
 seed-rescue passphrase "your twelve words ..." --address 1YourAddress... --candidates guesses.txt
+```
+
+One missing word and a forgotten passphrase together:
+
+```bash
+seed-rescue recover "your words with one _ blank" \
+  --address 1YourAddress... --passphrase-candidates guesses.txt
+```
+
+Long two-word search that survives interruption:
+
+```bash
+seed-rescue recover "your words with two _ blanks _" \
+  --address 1YourAddress... --jobs 4 --state state.json
+# rerun the same command to resume
 ```
 
 Fix one mistyped word at an unknown position:
@@ -99,7 +122,7 @@ Measured on ordinary hardware, all formats and paths checked:
 
 - BIP39 checksum filtering discards ~15 of every 16 wrong candidates before any expensive key derivation happens.
 - Derivation uses Jacobian-coordinate elliptic-curve arithmetic and batched leaf derivation across 24 address paths (accounts 0/1, change 0/1, indices 0–2, three formats).
-- Two-word searches split the survivor list across worker processes.
+- Two-word searches derive survivors in sequential chunks across worker processes, checkpointing after each chunk when `--state` is given.
 - Address derivation is verified byte-exact against the published BIP44, BIP84 and BIP86 test vectors, and the recovery engines are covered by tests with known answers.
 
 ## Development
@@ -112,3 +135,16 @@ python tests/test_seed_rescue.py     # or: python -m pytest tests/
 ## License
 
 MIT. The BIP39 English wordlist is included under `src/seed_rescue/data/` for offline use.
+
+## Changelog
+
+- **v1.1.0** — passphrase search across BIP44/84/86; combined
+  one-missing-word + passphrase search; 24-word typo search;
+  `check --passphrase`; resumable two-word search via
+  `--state`. Also fixes a v1.0.0 bug: the two-word checksum
+  filter received the filtered known-word list instead of the
+  full-length template, producing a wrong survivor set for
+  most blank positions (the shipped test's blank positions
+  happened to pass). If a v1.0.0 two-word search found
+  nothing, retry with v1.1.0.
+- **v1.0.0** — initial release.

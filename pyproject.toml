@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "seed-rescue"
-version = "1.0.0"
+version = "1.1.0"
 description = "Recover your own BIP39 wallet: missing words, forgotten passphrase, or a mistyped word. Offline, standard library only."
 readme = "README.md"
 license = { text = "MIT" }
